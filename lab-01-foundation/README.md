@@ -1,6 +1,6 @@
 # Lab 1: Foundation
 
-**Status:** In progress. Milestone 1 of 5 complete.
+**Status:** In progress. Milestones 1 and 2 of 5 complete.
 
 ## Goal
 Build the foundation of an enterprise-style lab on Proxmox VE: storage and backups, a VLAN-aware bridge, an OPNsense firewall with segmented VLANs, an SSH jump host, and NetBox for documentation.
@@ -38,9 +38,62 @@ Build the foundation of an enterprise-style lab on Proxmox VE: storage and backu
 **Fix:** Disabled the VPN. The long-term fix is to enable LAN bypass / split tunneling.
 
 ### Key concepts
-- **RTO vs RPO:** time to recover vs data you can afford to lose. A nightly 2 AM backup means up to ~21 hours of data loss.
+- **RTO vs RPO:** time to recover vs data you can afford to lose. A nightly 2 AM backup means up to ~24 hours of data loss.
 - **Crash-consistent vs application-consistent backups:** the QEMU Guest Agent freezes the filesystems so snapshots come out clean.
 - **Restore "Unique" option:** generates a new MAC address so a test copy doesn't clash with the original.
 
+## Milestone 2: VLAN-aware bridge ✅
+
+### Topology
+```
+   Laptop
+     |
+   Home router (192.168.1.1)
+     |
+   nic0  (uplink)
+     |
+   vmbr0  (VLAN-aware, host management 192.168.1.75, untagged)
+    /   \
+ ct-a   ct-b
+```
+
+| Container | ID | IP | VLAN tag |
+|---|---|---|---|
+| `ct-a` | 901 | 10.0.0.1/24 | 10 |
+| `ct-b` | 902 | 10.0.0.2/24 | 10, changed to 20 for the test, then back to 10 |
+
+### What I did
+1. Enabled **VLAN aware** on `vmbr0` and reviewed the pending change before applying it. It only added two lines, so the management IP and uplink were untouched:
+   ```
+   bridge-vlan-aware yes
+   bridge-vids 2-4094
+   ```
+2. Applied it live and confirmed the Proxmox web UI was still reachable.
+3. Built two Alpine Linux containers on `vmbr0` with no gateway, both in the same subnet.
+4. Tested isolation by changing **only** the VLAN tag on `ct-b`.
+
+![Pending change reviewed before applying](screenshots/07-vmbr0-pending-change.png)
+
+### Verification
+Ping from `ct-a` to `ct-b` (10.0.0.2):
+
+| Test | ct-a | ct-b | Result |
+|---|---|---|---|
+| Baseline | VLAN 10 | VLAN 10 | 0% loss, TTL 64, ~0.05 ms |
+| Change the tag | VLAN 10 | VLAN 20 | **100% loss** |
+| Change it back | VLAN 10 | VLAN 10 | 0% loss |
+
+The IPs and subnet never changed, so the VLAN tag was the only cause.
+
+![Same VLAN: ping works](screenshots/12-ping-same-vlan-success.png)
+![Different VLANs: ping fails](screenshots/14-ping-different-vlan-fail.png)
+
+### Key concepts
+- **A Linux bridge is a virtual switch.** `nic0` is its uplink, and the IP on `vmbr0` works like an SVI on a Cisco switch.
+- **A VLAN tag on a guest NIC acts like an access port.** The guest doesn't know about the tag; the bridge handles it.
+- **VLANs separate broadcast domains.** Two hosts in the same subnet still can't reach each other from different VLANs, because ARP broadcasts don't cross between them.
+- **Getting between VLANs takes a router.** OPNsense will do that in the next milestone.
+- **Out-of-band access:** a bad change to `vmbr0` could cut off the web UI, so the fallback is a monitor and keyboard on the host.
+
 ## Next
-Milestone 2: VLAN-aware bridge (802.1Q) on `vmbr0`.
+Milestone 3: OPNsense firewall with routing between VLANs.
